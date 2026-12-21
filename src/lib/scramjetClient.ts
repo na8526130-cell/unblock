@@ -1,7 +1,7 @@
 import type { ProxyTransport } from '@mercuryworkshop/proxy-transports';
 import type { ScramjetConfig } from '@mercuryworkshop/scramjet';
 import type { Controller, Frame } from '@mercuryworkshop/scramjet-controller';
-import type { TransportKind } from '../types/browser';
+import type { ConnectionCandidate, TransportKind } from '../types/browser';
 
 interface ScramjetControllerGlobal {
   Controller: typeof Controller;
@@ -28,6 +28,22 @@ function ensureScramjetCoreLoaded(): ScramjetCoreGlobal {
   return core;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = window.setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(id);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(id);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function createTransportInstance(
   transportKind: TransportKind,
   wispUrl: string,
@@ -43,7 +59,7 @@ async function createTransportInstance(
       throw new Error('libcurl トランスポートが見つかりません。');
     }
     const instance = new LibcurlCtor({ wisp: wispUrl });
-    await instance.init();
+    await withTimeout(instance.init(), 6500, `libcurl (${wispUrl}) の初期化がタイムアウトしました。`);
     return instance;
   }
 
@@ -56,7 +72,7 @@ async function createTransportInstance(
     throw new Error('Epoxy トランスポートが見つかりません。');
   }
   const instance = new EpoxyCtor({ wisp: wispUrl });
-  await instance.init();
+  await withTimeout(instance.init(), 6500, `Epoxy (${wispUrl}) の初期化がタイムアウトしました。`);
   return instance;
 }
 
@@ -107,11 +123,23 @@ async function registerProxyServiceWorker(): Promise<ServiceWorker> {
   return activeWorker;
 }
 
+export interface EnsureFallbackResult {
+  controller: Controller;
+  transport: TransportKind;
+  wispUrl: string;
+  label: string;
+  fellBack: boolean;
+}
+
 export class ScramjetManager {
   private controller: Controller | null = null;
   private initPromise: Promise<Controller> | null = null;
   private activeWispUrl = '';
   private activeTransport: TransportKind = 'epoxy';
+
+  getCurrentTransport(): { transport: TransportKind; wispUrl: string } {
+    return { transport: this.activeTransport, wispUrl: this.activeWispUrl };
+  }
 
   async ensureReady(transportKind: TransportKind, wispUrl: string): Promise<Controller> {
     if (this.controller && this.controller.isReady) {
@@ -173,6 +201,31 @@ export class ScramjetManager {
     })();
 
     return this.initPromise;
+  }
+
+  async ensureReadyWithFallback(
+    candidates: ConnectionCandidate[],
+  ): Promise<EnsureFallbackResult> {
+    let lastError: unknown = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const c = candidates[i];
+      try {
+        const controller = await this.ensureReady(c.transport, c.wispUrl);
+        return {
+          controller,
+          transport: c.transport,
+          wispUrl: c.wispUrl,
+          label: c.label,
+          fellBack: i > 0,
+        };
+      } catch (err) {
+        lastError = err;
+        // Continue to next candidate
+      }
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('すべての接続候補で初期化に失敗しました。');
   }
 
   async switchTransport(transportKind: TransportKind, wispUrl: string): Promise<void> {

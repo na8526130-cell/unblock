@@ -27,6 +27,29 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'copy-scramjet-runtime-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          const copies: Array<[string, string]> = [
+            ['node_modules/@mercuryworkshop/scramjet/dist', 'scramjet'],
+            ['node_modules/@mercuryworkshop/scramjet-controller/dist', 'controller'],
+            ['node_modules/@mercuryworkshop/epoxy-transport/dist', 'epoxy'],
+            ['node_modules/@mercuryworkshop/libcurl-transport/dist', 'libcurl'],
+          ];
+          for (const [srcRel, destRel] of copies) {
+            const src = path.resolve(__dirname, srcRel);
+            const dest = path.resolve(distDir, destRel);
+            if (fs.existsSync(distDir) && fs.existsSync(src)) {
+              fs.cpSync(src, dest, {recursive: true, force: true});
+            }
+          }
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.

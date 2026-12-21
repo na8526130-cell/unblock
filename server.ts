@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
 import { server as wisp } from '@mercuryworkshop/wisp-js/server';
+import { createApiApp } from './api-app.js';
+import { createApp as mountGmusicApp } from './gmusic-server.js';
+import { registerAbemaRoutes } from './abema-server.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,7 +48,6 @@ function getExpectedHosts(req: http.IncomingMessage): Set<string> {
 function isAllowedUpgradeOrigin(req: http.IncomingMessage): boolean {
   const originHeader = req.headers.origin;
   if (!originHeader || typeof originHeader !== 'string') {
-    // Allow non-browser or same-origin upgrades without an Origin header
     return true;
   }
 
@@ -93,17 +95,54 @@ function setWasmMime(res: Response, filePath: string): void {
 }
 
 async function createApp(): Promise<void> {
-  const app = express();
+  // Base Express app includes exact original 海斗サービス (kaito-tube / kaito-nico / iptv) routes
+  const app = createApiApp();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  const httpServer = http.createServer(app);
+
+  // Mount original kaito-abema backend under /api/abema/*
+  try {
+    registerAbemaRoutes(app);
+  } catch (err) {
+    console.error('[Server] Failed to mount kaito-abema backend:', err);
+  }
+
+  // Mount original kaito-music backend (WebSocket uses noServer so /wisp/ stays isolated)
+  let gmusicWss: {
+    handleUpgrade: (
+      request: http.IncomingMessage,
+      socket: import('node:stream').Duplex,
+      head: Buffer,
+      cb: (ws: unknown) => void,
+    ) => void;
+    emit: (event: string, ...args: unknown[]) => boolean;
+  } | null = null;
+
+  try {
+    const mounted = await mountGmusicApp({
+      existingApp: app,
+      server: httpServer,
+      attachWs: true,
+      skipStatic: true,
+      skipHealth: true,
+    });
+    gmusicWss = mounted.wss ?? null;
+  } catch (err) {
+    console.error('[Server] Failed to mount kaito-music backend:', err);
+  }
+
+  // Serve kaito-music static assets explicitly from public/assets
+  app.use('/assets', express.static(path.resolve(__dirname, 'public', 'assets')));
 
   const scramjetDist = resolvePackageDist('@mercuryworkshop/scramjet/dist');
   const controllerDist = resolvePackageDist('@mercuryworkshop/scramjet-controller/dist');
   const epoxyDist = resolvePackageDist('@mercuryworkshop/epoxy-transport/dist');
   const libcurlDist = resolvePackageDist('@mercuryworkshop/libcurl-transport/dist');
 
-  // Health & runtime config endpoint (no secrets exposed)
-  app.get('/api/health', (_req: Request, res: Response) => {
+  // Dedicated Scramjet health endpoint (outside /api/:action catch-all)
+  app.get('/scramjet-health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
       wispPath: '/wisp/',
@@ -181,9 +220,7 @@ async function createApp(): Promise<void> {
     });
   }
 
-  const httpServer = http.createServer(app);
-
-  // Handle Wisp WebSocket upgrade requests
+  // Route /wisp/* to Wisp tunnel and other WebSocket upgrades to kaito-music WSS
   httpServer.on('upgrade', (req, socket, head) => {
     const rawUrl = req.url || '';
     let pathname = '';
@@ -204,11 +241,15 @@ async function createApp(): Promise<void> {
       return;
     }
 
-    // Leave any other upgrade requests untouched (e.g. non-wisp paths)
+    if (gmusicWss) {
+      gmusicWss.handleUpgrade(req, socket, head, (ws) => {
+        gmusicWss?.emit('connection', ws, req);
+      });
+    }
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Scramjet Web Hub listening on http://localhost:${PORT}`);
+    console.log(`kaito server listening on http://localhost:${PORT}`);
   });
 }
 

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:gas": "vite build && node scripts/build-gas.mjs",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -21,13 +22,20 @@
     "@mercuryworkshop/scramjet-utils": "^0.1.0",
     "@mercuryworkshop/wisp-js": "^0.5.4",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/cors": "^2.8.19",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
+    "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
+    "ffmpeg-static": "^5.3.0",
+    "hls.js": "^1.7.5",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "ws": "^8.23.4",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
