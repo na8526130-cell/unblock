@@ -123,6 +123,73 @@ async function registerProxyServiceWorker(): Promise<ServiceWorker> {
   return activeWorker;
 }
 
+const wispProbeCache = new Map<string, { ok: boolean; expiresAt: number }>();
+
+export interface WispTestResult {
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export function testWispConnection(wispUrl: string, timeoutMs = 4000): Promise<WispTestResult> {
+  return new Promise<WispTestResult>((resolve) => {
+    let settled = false;
+    let ws: WebSocket | null = null;
+    const startedAt = performance.now();
+
+    const finish = (result: WispTestResult) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      wispProbeCache.set(wispUrl, {
+        ok: result.ok,
+        expiresAt: Date.now() + (result.ok ? 60_000 : 15_000),
+      });
+      if (ws) {
+        try {
+          ws.onopen = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(1000);
+          }
+        } catch {
+          // ignore close errors
+        }
+      }
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(
+      () => finish({ ok: false, error: 'タイムアウトしました（接続先が応答しません）' }),
+      timeoutMs,
+    );
+
+    try {
+      ws = new WebSocket(wispUrl);
+      ws.onopen = () =>
+        finish({ ok: true, latencyMs: Math.max(1, Math.round(performance.now() - startedAt)) });
+      ws.onerror = () =>
+        finish({ ok: false, error: '接続に失敗しました（ネットワーク制限またはサーバー非対応）' });
+      ws.onclose = (ev) =>
+        finish({
+          ok: false,
+          error: ev.code ? `切断されました（code: ${ev.code}）` : 'WebSocket が閉じられました',
+        });
+    } catch (err) {
+      finish({ ok: false, error: err instanceof Error ? err.message : '接続エラー' });
+    }
+  });
+}
+
+function probeWispWebSocket(wispUrl: string, timeoutMs = 2500): Promise<boolean> {
+  const cached = wispProbeCache.get(wispUrl);
+  if (cached && cached.expiresAt > Date.now()) {
+    return Promise.resolve(cached.ok);
+  }
+  return testWispConnection(wispUrl, timeoutMs).then((res) => res.ok);
+}
+
 export interface EnsureFallbackResult {
   controller: Controller;
   transport: TransportKind;
@@ -207,8 +274,25 @@ export class ScramjetManager {
     candidates: ConnectionCandidate[],
   ): Promise<EnsureFallbackResult> {
     let lastError: unknown = null;
+    const probeResults = new Map<string, boolean>();
+    const shouldProbe = candidates.length > 1;
+    let reachableCount = 0;
+
     for (let i = 0; i < candidates.length; i += 1) {
       const c = candidates[i];
+      if (shouldProbe) {
+        let reachable = probeResults.get(c.wispUrl);
+        if (reachable === undefined) {
+          reachable = await probeWispWebSocket(c.wispUrl);
+          probeResults.set(c.wispUrl, reachable);
+        }
+        if (!reachable) {
+          lastError = new Error(`Wisp サーバーに接続できませんでした (${c.wispUrl})。`);
+          continue;
+        }
+        reachableCount += 1;
+      }
+
       try {
         const controller = await this.ensureReady(c.transport, c.wispUrl);
         return {
@@ -223,6 +307,13 @@ export class ScramjetManager {
         // Continue to next candidate
       }
     }
+
+    if (shouldProbe && reachableCount === 0) {
+      throw new Error(
+        'Wisp サーバーに接続できませんでした。Vercel では内蔵 Wisp が動作しないため、設定 → Wisp サーバーで「公開Wisp」または Render の Wisp URL を指定してください。',
+      );
+    }
+
     throw lastError instanceof Error
       ? lastError
       : new Error('すべての接続候補で初期化に失敗しました。');

@@ -975,13 +975,22 @@ export default function App() {
 
   const handleSaveSettings = async (next: BrowserSettings) => {
     setSettings(next);
-    const nextWisp = resolveActiveWispUrl(next);
+    const transportChanged =
+      next.wispMode !== settings.wispMode ||
+      next.customWispUrl !== settings.customWispUrl ||
+      next.transport !== settings.transport;
     if (engineState === 'ready') {
+      const nextWisp = buildConnectionCandidates(next)[0]?.wispUrl ?? resolveActiveWispUrl(next);
       await scramjetManager.switchTransport(next.transport, nextWisp);
     } else {
       await initEngine(next);
     }
     showTransientNotice(`接続先を更新しました（${next.transport === 'epoxy' ? 'Epoxy' : 'libcurl'}）`);
+    if (transportChanged && activeTab?.url) {
+      window.setTimeout(() => {
+        void navigateTabToUrl(activeTab.id, activeTab.url, activeTab.serviceId, next);
+      }, 100);
+    }
   };
 
   const handleTogglePinId = (id: string) => {

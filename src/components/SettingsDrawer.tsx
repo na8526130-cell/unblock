@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect, type ChangeEvent } from 'react';
 import {
+  Activity,
   Check,
   Download,
   Palette,
@@ -17,8 +18,10 @@ import {
   SEARCH_ENGINES,
   getBuiltinWispUrl,
   normalizeWispUrl,
+  resolveActiveWispUrl,
   validateBackupPayload,
 } from '../constants/services';
+import { testWispConnection } from '../lib/scramjetClient';
 import type {
   BackupPayload,
   BrowserSettings,
@@ -65,6 +68,11 @@ export function SettingsDrawer({
   const [cookiesCleared, setCookiesCleared] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [testingWisp, setTestingWisp] = useState(false);
+  const [wispTestStatus, setWispTestStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -75,13 +83,46 @@ export function SettingsDrawer({
       setCookiesCleared(false);
       setConfirmReset(false);
       setImportNotice(null);
+      setWispTestStatus(null);
     }
   }, [open, settings]);
 
   if (!open) return null;
 
   const builtinUrl = getBuiltinWispUrl();
+  const isVercelHost = window.location.hostname.endsWith('.vercel.app');
   const hostEntries = Object.entries(settings.hostTransports);
+
+  const handleTestWisp = async () => {
+    setWispTestStatus(null);
+    let targetUrl = resolveActiveWispUrl(draft);
+    if (draft.wispMode === 'custom') {
+      const normalized = normalizeWispUrl(draft.customWispUrl);
+      if (!normalized) {
+        setWispTestStatus({
+          ok: false,
+          message: 'ws:// または wss:// から始まる有効な URL を入力してください。',
+        });
+        return;
+      }
+      targetUrl = normalized;
+    }
+
+    setTestingWisp(true);
+    const res = await testWispConnection(targetUrl, 4500);
+    setTestingWisp(false);
+    if (res.ok) {
+      setWispTestStatus({
+        ok: true,
+        message: `接続OK（${res.latencyMs ?? 0}ms）— ${targetUrl}`,
+      });
+    } else {
+      setWispTestStatus({
+        ok: false,
+        message: `${res.error ?? '接続失敗'} — ${targetUrl}`,
+      });
+    }
+  };
 
   const handleSave = async () => {
     setValidationError(null);
@@ -232,10 +273,17 @@ export function SettingsDrawer({
                   className="mt-0.5 accent-[#2563EB]"
                 />
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-white">内蔵サーバー（推奨）</div>
+                  <div className="text-xs font-medium text-white">
+                    {isVercelHost ? '内蔵サーバー（Vercel では非対応）' : '内蔵サーバー（推奨）'}
+                  </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-[#60A5FA]/80">
                     {builtinUrl}
                   </div>
+                  {isVercelHost ? (
+                    <div className="mt-1 text-[11px] text-amber-300/90">
+                      Vercel では WebSocket 中継が動かないため、自動切替時は公開 Wisp を優先します。
+                    </div>
+                  ) : null}
                 </div>
               </label>
 
@@ -282,6 +330,29 @@ export function SettingsDrawer({
                   />
                 </div>
               </label>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTestWisp()}
+                disabled={testingWisp}
+                className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-blue-500/30 bg-[#0B1220] px-3 py-1.5 text-xs font-medium text-[#60A5FA] transition-colors hover:bg-[#2563EB]/20 hover:text-white disabled:opacity-50"
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                {testingWisp ? '疎通確認中...' : '選択中の Wisp を接続テスト'}
+              </button>
+              {wispTestStatus ? (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-[11px] break-all ${
+                    wispTestStatus.ok
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-200'
+                  }`}
+                >
+                  {wispTestStatus.message}
+                </div>
+              ) : null}
             </div>
           </section>
 

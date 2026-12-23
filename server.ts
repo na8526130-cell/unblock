@@ -67,6 +67,21 @@ function isAllowedUpgradeOrigin(req: http.IncomingMessage): boolean {
 
   const originHost = parsedOrigin.host.toLowerCase();
   const originHostname = parsedOrigin.hostname.toLowerCase();
+  const originFull = parsedOrigin.origin.toLowerCase();
+
+  const configuredOrigins = (process.env.ALLOWED_WISP_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (configuredOrigins.includes('*')) {
+    return true;
+  }
+  for (const allowed of configuredOrigins) {
+    const normalized = allowed.replace(/\/+$/, '');
+    if (normalized === originFull || normalized === originHost || normalized === originHostname) {
+      return true;
+    }
+  }
 
   for (const expected of expectedHosts) {
     if (originHost === expected) return true;

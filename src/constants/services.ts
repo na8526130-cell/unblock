@@ -361,9 +361,16 @@ export function buildConnectionCandidates(
 ): ConnectionCandidate[] {
   const primaryTransport = getPreferredTransportForUrl(settings, rawUrl);
   const altTransport: TransportKind = primaryTransport === 'epoxy' ? 'libcurl' : 'epoxy';
-  const primaryWisp = resolveActiveWispUrl(settings);
+  const isVercelHost = window.location.hostname.endsWith('.vercel.app');
+  const usePublicFirst = settings.wispMode === 'builtin' && isVercelHost;
+  const primaryWisp = usePublicFirst ? PUBLIC_WISP_URL : resolveActiveWispUrl(settings);
   const builtinWisp = getBuiltinWispUrl();
-  const primaryLabel = settings.wispMode === 'public' ? '公開Wisp' : settings.wispMode === 'custom' ? 'カスタムWisp' : '内蔵Wisp';
+  const primaryLabel =
+    settings.wispMode === 'public' || usePublicFirst
+      ? '公開Wisp'
+      : settings.wispMode === 'custom'
+        ? 'カスタムWisp'
+        : '内蔵Wisp';
 
   const candidates: ConnectionCandidate[] = [
     {

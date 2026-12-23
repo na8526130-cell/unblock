@@ -60,7 +60,7 @@
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet" />
     <script src="/scramjet/scramjet.js"></script>
     <script src="/controller/controller.api.js"></script>
-    <script type="module">const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/KaitoServiceRoot-rrvrJn3C.js","assets/KaitoServiceRoot-DbaYTm5c.css"])))=>i.map(i=>d[i]);
+    <script type="module">const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/KaitoServiceRoot-Co70mqBx.js","assets/KaitoServiceRoot-DbaYTm5c.css"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -11586,6 +11586,16 @@ var createLucideIcon = (iconName, iconNode) => {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var Activity = createLucideIcon("activity", [["path", {
+	d: "M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2",
+	key: "169zse"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var ArrowLeft = createLucideIcon("arrow-left", [["path", {
 	d: "m12 19-7-7 7-7",
 	key: "1l729n"
@@ -12666,9 +12676,11 @@ function getPreferredTransportForUrl(settings, rawUrl) {
 function buildConnectionCandidates(settings, rawUrl) {
 	const primaryTransport = getPreferredTransportForUrl(settings, rawUrl);
 	const altTransport = primaryTransport === "epoxy" ? "libcurl" : "epoxy";
-	const primaryWisp = resolveActiveWispUrl(settings);
+	const isVercelHost = window.location.hostname.endsWith(".vercel.app");
+	const usePublicFirst = settings.wispMode === "builtin" && isVercelHost;
+	const primaryWisp = usePublicFirst ? PUBLIC_WISP_URL : resolveActiveWispUrl(settings);
 	const builtinWisp = getBuiltinWispUrl();
-	const primaryLabel = settings.wispMode === "public" ? "公開Wisp" : settings.wispMode === "custom" ? "カスタムWisp" : "内蔵Wisp";
+	const primaryLabel = settings.wispMode === "public" || usePublicFirst ? "公開Wisp" : settings.wispMode === "custom" ? "カスタムWisp" : "内蔵Wisp";
 	const candidates = [{
 		transport: primaryTransport,
 		wispUrl: primaryWisp,
@@ -13042,6 +13054,59 @@ async function registerProxyServiceWorker() {
 	});
 	return activeWorker;
 }
+var wispProbeCache = /* @__PURE__ */ new Map();
+function testWispConnection(wispUrl, timeoutMs = 4e3) {
+	return new Promise((resolve) => {
+		let settled = false;
+		let ws = null;
+		const startedAt = performance.now();
+		const finish = (result) => {
+			if (settled) return;
+			settled = true;
+			window.clearTimeout(timer);
+			wispProbeCache.set(wispUrl, {
+				ok: result.ok,
+				expiresAt: Date.now() + (result.ok ? 6e4 : 15e3)
+			});
+			if (ws) try {
+				ws.onopen = null;
+				ws.onerror = null;
+				ws.onclose = null;
+				if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1e3);
+			} catch {}
+			resolve(result);
+		};
+		const timer = window.setTimeout(() => finish({
+			ok: false,
+			error: "タイムアウトしました（接続先が応答しません）"
+		}), timeoutMs);
+		try {
+			ws = new WebSocket(wispUrl);
+			ws.onopen = () => finish({
+				ok: true,
+				latencyMs: Math.max(1, Math.round(performance.now() - startedAt))
+			});
+			ws.onerror = () => finish({
+				ok: false,
+				error: "接続に失敗しました（ネットワーク制限またはサーバー非対応）"
+			});
+			ws.onclose = (ev) => finish({
+				ok: false,
+				error: ev.code ? `切断されました（code: ${ev.code}）` : "WebSocket が閉じられました"
+			});
+		} catch (err) {
+			finish({
+				ok: false,
+				error: err instanceof Error ? err.message : "接続エラー"
+			});
+		}
+	});
+}
+function probeWispWebSocket(wispUrl, timeoutMs = 2500) {
+	const cached = wispProbeCache.get(wispUrl);
+	if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.ok);
+	return testWispConnection(wispUrl, timeoutMs).then((res) => res.ok);
+}
 var ScramjetManager = class {
 	constructor() {
 		this.controller = null;
@@ -13102,8 +13167,23 @@ var ScramjetManager = class {
 	}
 	async ensureReadyWithFallback(candidates) {
 		let lastError = null;
+		const probeResults = /* @__PURE__ */ new Map();
+		const shouldProbe = candidates.length > 1;
+		let reachableCount = 0;
 		for (let i = 0; i < candidates.length; i += 1) {
 			const c = candidates[i];
+			if (shouldProbe) {
+				let reachable = probeResults.get(c.wispUrl);
+				if (reachable === void 0) {
+					reachable = await probeWispWebSocket(c.wispUrl);
+					probeResults.set(c.wispUrl, reachable);
+				}
+				if (!reachable) {
+					lastError = /* @__PURE__ */ new Error(`Wisp サーバーに接続できませんでした (${c.wispUrl})。`);
+					continue;
+				}
+				reachableCount += 1;
+			}
 			try {
 				return {
 					controller: await this.ensureReady(c.transport, c.wispUrl),
@@ -13116,6 +13196,7 @@ var ScramjetManager = class {
 				lastError = err;
 			}
 		}
+		if (shouldProbe && reachableCount === 0) throw new Error("Wisp サーバーに接続できませんでした。Vercel では内蔵 Wisp が動作しないため、設定 → Wisp サーバーで「公開Wisp」または Render の Wisp URL を指定してください。");
 		throw lastError instanceof Error ? lastError : /* @__PURE__ */ new Error("すべての接続候補で初期化に失敗しました。");
 	}
 	async switchTransport(transportKind, wispUrl) {
@@ -14334,6 +14415,8 @@ function SettingsDrawer({ open, settings, closedTabsCount, onClose, onSaveSettin
 	const [cookiesCleared, setCookiesCleared] = import_react.useState(false);
 	const [confirmReset, setConfirmReset] = import_react.useState(false);
 	const [importNotice, setImportNotice] = import_react.useState(null);
+	const [testingWisp, setTestingWisp] = import_react.useState(false);
+	const [wispTestStatus, setWispTestStatus] = import_react.useState(null);
 	const fileInputRef = import_react.useRef(null);
 	import_react.useEffect(() => {
 		if (open) {
@@ -14343,11 +14426,39 @@ function SettingsDrawer({ open, settings, closedTabsCount, onClose, onSaveSettin
 			setCookiesCleared(false);
 			setConfirmReset(false);
 			setImportNotice(null);
+			setWispTestStatus(null);
 		}
 	}, [open, settings]);
 	if (!open) return null;
 	const builtinUrl = getBuiltinWispUrl();
+	const isVercelHost = window.location.hostname.endsWith(".vercel.app");
 	const hostEntries = Object.entries(settings.hostTransports);
+	const handleTestWisp = async () => {
+		setWispTestStatus(null);
+		let targetUrl = resolveActiveWispUrl(draft);
+		if (draft.wispMode === "custom") {
+			const normalized = normalizeWispUrl(draft.customWispUrl);
+			if (!normalized) {
+				setWispTestStatus({
+					ok: false,
+					message: "ws:// または wss:// から始まる有効な URL を入力してください。"
+				});
+				return;
+			}
+			targetUrl = normalized;
+		}
+		setTestingWisp(true);
+		const res = await testWispConnection(targetUrl, 4500);
+		setTestingWisp(false);
+		if (res.ok) setWispTestStatus({
+			ok: true,
+			message: `接続OK（${res.latencyMs ?? 0}ms）— ${targetUrl}`
+		});
+		else setWispTestStatus({
+			ok: false,
+			message: `${res.error ?? "接続失敗"} — ${targetUrl}`
+		});
+	};
 	const handleSave = async () => {
 		setValidationError(null);
 		let nextDraft = draft;
@@ -14498,97 +14609,123 @@ function SettingsDrawer({ open, settings, closedTabsCount, onClose, onSaveSettin
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("section", {
 							className: "space-y-3 border-t border-white/10 pt-6",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
-								className: "text-sm font-medium text-white",
-								children: "Wisp サーバー"
-							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: "mt-1 text-xs text-[#94A3B8]",
-								children: "Scramjet が通信を中継する WebSocket エンドポイントを選択します。"
-							})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "space-y-2",
-								children: [
-									/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-										className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-											type: "radio",
-											name: "wispMode",
-											checked: draft.wispMode === "builtin",
-											onChange: () => setDraft((d) => ({
-												...d,
-												wispMode: "builtin"
-											})),
-											className: "mt-0.5 accent-[#2563EB]"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-											className: "min-w-0",
-											children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-												className: "text-xs font-medium text-white",
-												children: "内蔵サーバー（推奨）"
-											}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-												className: "mt-0.5 truncate font-mono text-[11px] text-[#60A5FA]/80",
-												children: builtinUrl
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
+									className: "text-sm font-medium text-white",
+									children: "Wisp サーバー"
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+									className: "mt-1 text-xs text-[#94A3B8]",
+									children: "Scramjet が通信を中継する WebSocket エンドポイントを選択します。"
+								})] }),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "space-y-2",
+									children: [
+										/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+											className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+												type: "radio",
+												name: "wispMode",
+												checked: draft.wispMode === "builtin",
+												onChange: () => setDraft((d) => ({
+													...d,
+													wispMode: "builtin"
+												})),
+												className: "mt-0.5 accent-[#2563EB]"
+											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "min-w-0",
+												children: [
+													/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+														className: "text-xs font-medium text-white",
+														children: isVercelHost ? "内蔵サーバー（Vercel では非対応）" : "内蔵サーバー（推奨）"
+													}),
+													/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+														className: "mt-0.5 truncate font-mono text-[11px] text-[#60A5FA]/80",
+														children: builtinUrl
+													}),
+													isVercelHost ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+														className: "mt-1 text-[11px] text-amber-300/90",
+														children: "Vercel では WebSocket 中継が動かないため、自動切替時は公開 Wisp を優先します。"
+													}) : null
+												]
 											})]
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-										className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-											type: "radio",
-											name: "wispMode",
-											checked: draft.wispMode === "public",
-											onChange: () => setDraft((d) => ({
-												...d,
-												wispMode: "public"
-											})),
-											className: "mt-0.5 accent-[#2563EB]"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-											className: "min-w-0",
-											children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-												className: "text-xs font-medium text-white",
-												children: "MercuryWorkshop 公開Wisp"
-											}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
-												className: "mt-0.5 truncate font-mono text-[11px] text-[#60A5FA]/80",
-												children: PUBLIC_WISP_URL
+										}),
+										/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+											className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+												type: "radio",
+												name: "wispMode",
+												checked: draft.wispMode === "public",
+												onChange: () => setDraft((d) => ({
+													...d,
+													wispMode: "public"
+												})),
+												className: "mt-0.5 accent-[#2563EB]"
+											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+													className: "text-xs font-medium text-white",
+													children: "MercuryWorkshop 公開Wisp"
+												}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+													className: "mt-0.5 truncate font-mono text-[11px] text-[#60A5FA]/80",
+													children: PUBLIC_WISP_URL
+												})]
 											})]
-										})]
-									}),
-									/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
-										className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
-											type: "radio",
-											name: "wispMode",
-											checked: draft.wispMode === "custom",
-											onChange: () => setDraft((d) => ({
-												...d,
-												wispMode: "custom"
-											})),
-											className: "mt-0.5 accent-[#2563EB]"
-										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-											className: "w-full min-w-0",
-											children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-												className: "text-xs font-medium text-white",
-												children: "カスタム Wisp URL"
-											}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-												type: "text",
-												value: draft.customWispUrl,
-												onFocus: () => setDraft((d) => ({
+										}),
+										/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
+											className: "flex cursor-pointer items-start gap-3 rounded-lg border border-blue-500/20 bg-[#0B1220] p-3 transition-colors hover:border-[#3B82F6]/50",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+												type: "radio",
+												name: "wispMode",
+												checked: draft.wispMode === "custom",
+												onChange: () => setDraft((d) => ({
 													...d,
 													wispMode: "custom"
 												})),
-												onChange: (e) => {
-													setDraft((d) => ({
+												className: "mt-0.5 accent-[#2563EB]"
+											}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+												className: "w-full min-w-0",
+												children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+													className: "text-xs font-medium text-white",
+													children: "カスタム Wisp URL"
+												}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+													type: "text",
+													value: draft.customWispUrl,
+													onFocus: () => setDraft((d) => ({
 														...d,
-														wispMode: "custom",
-														customWispUrl: e.target.value
-													}));
-													if (validationError) setValidationError(null);
-												},
-												placeholder: "wss://example.com/wisp/",
-												className: "mt-2 w-full rounded-md border border-blue-500/25 bg-[#05070A] px-3 py-1.5 font-mono text-xs text-white placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+														wispMode: "custom"
+													})),
+													onChange: (e) => {
+														setDraft((d) => ({
+															...d,
+															wispMode: "custom",
+															customWispUrl: e.target.value
+														}));
+														if (validationError) setValidationError(null);
+													},
+													placeholder: "wss://example.com/wisp/",
+													className: "mt-2 w-full rounded-md border border-blue-500/25 bg-[#05070A] px-3 py-1.5 font-mono text-xs text-white placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+												})]
 											})]
-										})]
-									})
-								]
-							})]
+										})
+									]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex flex-col gap-2",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+										type: "button",
+										onClick: () => void handleTestWisp(),
+										disabled: testingWisp,
+										className: "inline-flex w-fit items-center gap-1.5 rounded-lg border border-blue-500/30 bg-[#0B1220] px-3 py-1.5 text-xs font-medium text-[#60A5FA] transition-colors hover:bg-[#2563EB]/20 hover:text-white disabled:opacity-50",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Activity, {
+											className: "h-3.5 w-3.5",
+											"aria-hidden": "true"
+										}), testingWisp ? "疎通確認中..." : "選択中の Wisp を接続テスト"]
+									}), wispTestStatus ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+										className: `rounded-lg border px-3 py-2 text-[11px] break-all ${wispTestStatus.ok ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200" : "border-rose-500/35 bg-rose-500/10 text-rose-200"}`,
+										children: wispTestStatus.message
+									}) : null]
+								})
+							]
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("section", {
 							className: "space-y-3 border-t border-blue-500/15 pt-6",
@@ -15487,7 +15624,7 @@ function StartPage({ settings, engineState, engineError, bookmarks, history, cus
 	});
 }
 // src/App.tsx
-var KaitoServiceRoot = import_react.lazy(() => __vitePreload(() => import("./KaitoServiceRoot-rrvrJn3C.js"), __vite__mapDeps([0,1])));
+var KaitoServiceRoot = import_react.lazy(() => __vitePreload(() => import("./KaitoServiceRoot-Co70mqBx.js"), __vite__mapDeps([0,1])));
 var STORAGE_KEYS = {
 	settings: "scramjet_hub_settings_v1",
 	bookmarks: "scramjet_hub_bookmarks_v1",
@@ -16197,10 +16334,15 @@ function App() {
 	};
 	const handleSaveSettings = async (next) => {
 		setSettings(next);
-		const nextWisp = resolveActiveWispUrl(next);
-		if (engineState === "ready") await scramjetManager.switchTransport(next.transport, nextWisp);
-		else await initEngine(next);
+		const transportChanged = next.wispMode !== settings.wispMode || next.customWispUrl !== settings.customWispUrl || next.transport !== settings.transport;
+		if (engineState === "ready") {
+			const nextWisp = buildConnectionCandidates(next)[0]?.wispUrl ?? resolveActiveWispUrl(next);
+			await scramjetManager.switchTransport(next.transport, nextWisp);
+		} else await initEngine(next);
 		showTransientNotice(`接続先を更新しました（${next.transport === "epoxy" ? "Epoxy" : "libcurl"}）`);
+		if (transportChanged && activeTab?.url) window.setTimeout(() => {
+			navigateTabToUrl(activeTab.id, activeTab.url, activeTab.serviceId, next);
+		}, 100);
 	};
 	const handleTogglePinId = (id) => {
 		setSettings((prev) => {
@@ -16869,7 +17011,7 @@ function App() {
 }
 // src/main.tsx
 import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */ import_jsx_runtime.jsx(App, {}));
-export { Check as A, Globe as C, Download as D, EyeOff as E, ArrowLeft as F, createLucideIcon as I, require_react as L, BookmarkCheck as M, BookOpen as N, Disc3 as O, ArrowRight as P, __toESM as R, House as S, Film as T, MessageSquareText as _, Tv as a, LayoutGrid as b, Share as c, RotateCw as d, RotateCcw as f, Minimize2 as g, Pencil as h, Upload as i, Bookmark as j, Clock as k, Settings as l, Pin as m, X as n, Trash2 as o, Plus as p, WifiOff as r, Shield as s, require_jsx_runtime as t, Search as u, Maximize2 as v, Gamepad2 as w, Layers as x, Lock as y };
+export { Check as A, Globe as C, Download as D, EyeOff as E, ArrowLeft as F, Activity as I, createLucideIcon as L, BookmarkCheck as M, BookOpen as N, Disc3 as O, ArrowRight as P, require_react as R, House as S, Film as T, MessageSquareText as _, Tv as a, LayoutGrid as b, Share as c, RotateCw as d, RotateCcw as f, Minimize2 as g, Pencil as h, Upload as i, Bookmark as j, Clock as k, Settings as l, Pin as m, X as n, Trash2 as o, Plus as p, WifiOff as r, Shield as s, require_jsx_runtime as t, Search as u, Maximize2 as v, Gamepad2 as w, Layers as x, Lock as y, __toESM as z };
 </script>
     <style>/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
 @layer properties {
@@ -23456,6 +23598,16 @@ export { Check as A, Globe as C, Download as D, EyeOff as E, ArrowLeft as F, cre
 
   .bg-rose-500 {
     background-color: var(--color-rose-500);
+  }
+
+  .bg-rose-500\/10 {
+    background-color: #ff23571a;
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    .bg-rose-500\/10 {
+      background-color: color-mix(in oklab, var(--color-rose-500) 10%, transparent);
+    }
   }
 
   .bg-rose-500\/15 {
